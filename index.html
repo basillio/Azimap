@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111">
+<title>Азимут</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--acc:#ff3b30;--ray:#ffcc00;--bg:#111;--ink:#fff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.3 -apple-system,system-ui,sans-serif;overflow:hidden}
+#app{display:flex;flex-direction:column;height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
+/* --- верх: камера --- */
+#cam{position:relative;flex:0 0 45%;overflow:hidden;background:#000;transition:flex-basis .25s}
+#cam video{width:100%;height:100%;object-fit:cover;display:block}
+#hdg{position:absolute;top:calc(env(safe-area-inset-top) + 8px);left:0;right:0;text-align:center;font-size:34px;font-weight:700;text-shadow:0 1px 4px #000}
+#hdg small{font-size:15px;opacity:.85;margin-left:6px}
+#tape{position:absolute;bottom:10px;left:0;right:0;height:40px;overflow:hidden;background:rgba(0,0,0,.45)}
+#tapeIn{position:absolute;top:0;height:100%;white-space:nowrap}
+#tapeIn span{position:absolute;top:4px;width:40px;margin-left:-20px;text-align:center;font-size:13px}
+#tapeIn span.c{font-weight:700;color:var(--ray)}
+#tape::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--acc)}
+#cross{position:absolute;left:50%;top:0;bottom:56px;width:1px;background:rgba(255,59,48,.6)}
+/* --- низ: карта --- */
+#mapBox{position:relative;flex:1 1 auto}
+#map{position:absolute;inset:0}
+#bar{position:absolute;z-index:500;left:8px;right:8px;bottom:8px;display:flex;gap:6px;flex-wrap:wrap}
+button{font:inherit;font-weight:600;border:0;border-radius:12px;min-height:44px;padding:0 14px;background:#fff;color:#111;box-shadow:0 1px 4px rgba(0,0,0,.35)}
+button.p{background:var(--acc);color:#fff}
+button.on{background:#0a84ff;color:#fff}
+#edit{position:absolute;z-index:500;left:8px;right:8px;top:8px;background:#fff;color:#111;border-radius:12px;padding:10px 12px;display:none;box-shadow:0 1px 4px rgba(0,0,0,.35)}
+#edit .row{display:flex;gap:8px;align-items:center;margin-top:6px}
+#edit input[type=range]{flex:1}
+#edit input[type=number]{width:80px;font-size:16px;padding:6px}
+#edit button{min-height:38px;padding:0 10px}
+#start{position:fixed;inset:0;z-index:1000;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
+#start h1{margin:0;font-size:32px}
+#start p{max-width:340px;opacity:.8;margin:0}
+#msg{position:absolute;z-index:600;left:50%;transform:translateX(-50%);top:60px;background:rgba(0,0,0,.75);padding:8px 12px;border-radius:10px;font-size:13px;display:none;max-width:90%}
+body.full #cam{flex-basis:0}
+.end{width:22px;height:22px;border-radius:50%;background:var(--ray);border:3px solid #111}
+</style>
+</head>
+<body>
+<div id="start">
+  <h1>Азимут</h1>
+  <p>Камера показывает, куда вы смотрите. На карте снизу от вашей точки идёт луч по направлению телефона. Его можно зафиксировать и продолжить на карте.</p>
+  <button class="p" id="go">Начать</button>
+  <p style="font-size:13px">Нужен доступ к камере, геолокации и компасу.</p>
+</div>
+
+<div id="app">
+  <div id="cam">
+    <video id="vid" autoplay playsinline muted></video>
+    <div id="cross"></div>
+    <div id="hdg">—°<small></small></div>
+    <div id="tape"><div id="tapeIn"></div></div>
+  </div>
+  <div id="mapBox">
+    <div id="map"></div>
+    <div id="edit">
+      <div><b id="eTitle">Луч</b> · <span id="eAz"></span></div>
+      <div class="row">Длина <input type="range" id="eRange" min="0" max="1000" step="1"> <span id="eLen"></span></div>
+      <div class="row">
+        <button id="eMinus">−1 км</button><button id="ePlus">+1 км</button><button id="ePlus10">+10 км</button>
+        <button id="eDel" style="margin-left:auto;color:#c00">Удалить</button><button id="eClose">✕</button>
+      </div>
+    </div>
+    <div id="bar">
+      <button class="p" id="fix">📍 Зафиксировать луч</button>
+      <button id="follow" class="on">Слежу</button>
+      <button id="full">⤢ Карта</button>
+    </div>
+  </div>
+</div>
+<div id="msg"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+// ======= Состояние =======
+let pos = null;          // [lat, lon] — где мы
+let heading = null;      // азимут, градусы (0 = север)
+let follow = true;       // карта следует за нами?
+let rays = [];           // зафиксированные лучи
+let sel = null;          // выбранный луч
+const LIVE_LEN = 3000;   // длина «живого» луча, м
+
+const $ = id => document.getElementById(id);
+const say = (t, ms = 3000) => { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(say.t); say.t = setTimeout(() => m.style.display = 'none', ms); };
+
+// ======= Геометрия: точка на расстоянии d по азимуту brg =======
+const R = 6371000, rad = x => x * Math.PI / 180, deg = x => x * 180 / Math.PI;
+function dest([lat, lon], brg, d) {
+  const φ1 = rad(lat), λ1 = rad(lon), θ = rad(brg), δ = d / R;
+  const φ2 = Math.asin(Math.sin(φ1) * Math.cos(δ) + Math.cos(φ1) * Math.sin(δ) * Math.cos(θ));
+  const λ2 = λ1 + Math.atan2(Math.sin(θ) * Math.sin(δ) * Math.cos(φ1), Math.cos(δ) - Math.sin(φ1) * Math.sin(φ2));
+  return [deg(φ2), deg(λ2)];
+}
+// большой луч рисуем отрезками, чтобы он шёл по дуге большого круга
+function rayPts(start, brg, d) {
+  const n = Math.max(2, Math.min(64, Math.ceil(d / 20000)));
+  return Array.from({ length: n + 1 }, (_, i) => dest(start, brg, d * i / n));
+}
+function dist(a, b) { return L.latLng(a).distanceTo(L.latLng(b)); }
+const dirName = a => ['С','СВ','В','ЮВ','Ю','ЮЗ','З','СЗ'][Math.round(a / 45) % 8];
+const fmtLen = m => m < 1000 ? Math.round(m) + ' м' : (m / 1000).toFixed(m < 10000 ? 2 : 1) + ' км';
+
+// ======= Карта =======
+const map = L.map('map', { zoomControl: false, attributionControl: true }).setView([50.45, 30.52], 13);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+const me = L.circleMarker([0, 0], { radius: 8, color: '#fff', weight: 3, fillColor: '#0a84ff', fillOpacity: 1 });
+const live = L.polyline([], { color: '#ff3b30', weight: 3, dashArray: '8 8' });
+map.on('dragstart', () => setFollow(false));
+
+function setFollow(v) { follow = v; $('follow').classList.toggle('on', v); if (v && pos) map.panTo(pos); }
+
+// ======= Зафиксированные лучи =======
+const COLORS = ['#ffcc00', '#34c759', '#ff2d92', '#5ac8fa', '#af52de', '#ff9500'];
+function addRay(r) {
+  r.color = r.color || COLORS[rays.length % COLORS.length];
+  r.line = L.polyline([], { color: r.color, weight: 4 }).addTo(map);
+  r.end = L.marker(r.start, { draggable: true, icon: L.divIcon({ className: '', html: `<div class="end" style="background:${r.color}"></div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(map);
+  r.origin = L.circleMarker(r.start, { radius: 5, color: r.color, fillOpacity: 1 }).addTo(map);
+  // тянем конец — луч удлиняется строго по своему азимуту
+  r.end.on('drag', e => {
+    const p = e.target.getLatLng();
+    const d = dist(r.start, [p.lat, p.lng]);
+    // проекция на направление луча, чтобы азимут не менялся
+    const b = bearing(r.start, [p.lat, p.lng]);
+    r.len = Math.max(10, d * Math.cos(rad(b - r.brg)));
+    drawRay(r, false); showEdit(r);
+  });
+  r.end.on('dragend', () => { drawRay(r); save(); });
+  r.line.on('click', () => select(r));
+  r.end.on('click', () => select(r));
+  rays.push(r); drawRay(r);
+}
+function bearing(a, b) {
+  const φ1 = rad(a[0]), φ2 = rad(b[0]), Δλ = rad(b[1] - a[1]);
+  return (deg(Math.atan2(Math.sin(Δλ) * Math.cos(φ2), Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ))) + 360) % 360;
+}
+function drawRay(r, moveEnd = true) {
+  const pts = rayPts(r.start, r.brg, r.len);
+  r.line.setLatLngs(pts);
+  if (moveEnd) r.end.setLatLng(pts[pts.length - 1]);
+}
+function select(r) { sel = r; showEdit(r); }
+// ползунок: 0..1000 → 10 м .. 500 км (логарифмически)
+const toSlider = m => Math.round(Math.log(m / 10) / Math.log(50000) * 1000);
+const fromSlider = v => 10 * Math.pow(50000, v / 1000);
+function showEdit(r) {
+  $('edit').style.display = 'block';
+  $('eTitle').textContent = 'Луч ' + (rays.indexOf(r) + 1);
+  $('eTitle').style.color = r.color === '#ffcc00' ? '#b38f00' : r.color;
+  $('eAz').textContent = Math.round(r.brg) + '° ' + dirName(r.brg);
+  $('eLen').textContent = fmtLen(r.len);
+  $('eRange').value = toSlider(r.len);
+}
+function setLen(m) { if (!sel) return; sel.len = Math.min(500000, Math.max(10, m)); drawRay(sel); showEdit(sel); save(); }
+$('eRange').oninput = e => setLen(fromSlider(+e.target.value));
+$('ePlus').onclick = () => setLen(sel.len + 1000);
+$('ePlus10').onclick = () => setLen(sel.len + 10000);
+$('eMinus').onclick = () => setLen(sel.len - 1000);
+$('eClose').onclick = () => { $('edit').style.display = 'none'; sel = null; };
+$('eDel').onclick = () => {
+  if (!sel) return;
+  [sel.line, sel.end, sel.origin].forEach(l => map.removeLayer(l));
+  rays = rays.filter(r => r !== sel); sel = null; $('edit').style.display = 'none'; save();
+};
+
+function save() { try { localStorage.setItem('az_rays', JSON.stringify(rays.map(({ start, brg, len, color }) => ({ start, brg, len, color })))); } catch (e) {} }
+function load() { try { (JSON.parse(localStorage.getItem('az_rays')) || []).forEach(addRay); } catch (e) {} }
+
+// ======= Кнопки =======
+$('fix').onclick = () => {
+  if (!pos) return say('Ещё нет GPS — подождите пару секунд');
+  if (heading == null) return say('Ещё нет данных компаса');
+  const r = { start: pos.slice(), brg: heading, len: 5000 };
+  addRay(r); select(r); save();
+  say('Луч зафиксирован: ' + Math.round(heading) + '°. Тяните жёлтую точку, чтобы продолжить');
+};
+$('follow').onclick = () => setFollow(!follow);
+$('full').onclick = () => {
+  document.body.classList.toggle('full');
+  $('full').textContent = document.body.classList.contains('full') ? '📷 Камера' : '⤢ Карта';
+  setTimeout(() => map.invalidateSize(), 300);
+};
+
+// ======= Шкала компаса над камерой =======
+const PX = 6; // пикселей на градус
+(function buildTape() {
+  let h = '';
+  for (let a = -360; a <= 720; a += 15) {
+    const n = (a + 360) % 360;
+    const lbl = n % 90 === 0 ? ['С','В','Ю','З'][n / 90] : n % 45 === 0 ? dirName(n) : n;
+    h += `<span class="${n % 45 === 0 ? 'c' : ''}" style="left:${(a + 360) * PX}px">${lbl}</span>`;
+  }
+  $('tapeIn').innerHTML = h;
+})();
+
+function render() {
+  if (heading == null) return;
+  const h = Math.round(heading);
+  $('hdg').firstChild.nodeValue = h + '°';
+  $('hdg').lastChild.textContent = dirName(heading);
+  $('tapeIn').style.left = ($('tape').clientWidth / 2 - (heading + 360) * PX) + 'px';
+  if (pos) live.setLatLngs(rayPts(pos, heading, LIVE_LEN));
+}
+
+// ======= Компас (iOS + Android) =======
+// сглаживание через средний вектор, чтобы стрелку не трясло и не прыгало через 0/360
+let sx = 0, sy = 0;
+function onHeading(raw) {
+  // поправка на поворот экрана (если телефон в горизонтальной ориентации)
+  const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
+  const a = rad((raw + so + 360) % 360);
+  const k = 0.2;
+  sx = sx * (1 - k) + Math.cos(a) * k; sy = sy * (1 - k) + Math.sin(a) * k;
+  heading = (deg(Math.atan2(sy, sx)) + 360) % 360;
+}
+function startCompass() {
+  if ('ondeviceorientationabsolute' in window) {
+    // Android/Chrome: alpha относительно севера, против часовой
+    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null) onHeading(360 - e.alpha); });
+  } else {
+    // iOS: готовый компасный азимут
+    window.addEventListener('deviceorientation', e => {
+      if (e.webkitCompassHeading != null) onHeading(e.webkitCompassHeading);
+      else if (e.absolute && e.alpha != null) onHeading(360 - e.alpha);
+    });
+  }
+}
+
+// ======= Старт: просим все разрешения по нажатию =======
+$('go').onclick = async () => {
+  // iOS 13+: разрешение на датчики только по нажатию
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      const r = await DeviceOrientationEvent.requestPermission();
+      if (r !== 'granted') say('Без доступа к датчикам компас работать не будет', 5000);
+    }
+  } catch (e) {}
+  startCompass();
+
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+    $('vid').srcObject = s;
+  } catch (e) { say('Камера недоступна: ' + e.message, 5000); }
+
+  if ('geolocation' in navigator) {
+    let first = true;
+    navigator.geolocation.watchPosition(p => {
+      pos = [p.coords.latitude, p.coords.longitude];
+      me.setLatLng(pos).addTo(map); live.addTo(map);
+      if (first) { map.setView(pos, 15); first = false; } else if (follow) map.panTo(pos, { animate: false });
+    }, e => say('GPS: ' + e.message, 5000), { enableHighAccuracy: true, maximumAge: 2000 });
+  }
+
+  $('start').style.display = 'none';
+  map.invalidateSize();
+  (function loop() { render(); requestAnimationFrame(loop); })();
+};
+
+load();
+}
+</script>
+</body>
+</html>
