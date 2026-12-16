@@ -50,6 +50,12 @@ button.on{background:#0a84ff;color:#fff}
 #calp .row{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
 #calp button{min-height:38px;padding:0 10px}
 #calp input[type=range]{flex:1}
+/* пока тянем ползунок — панель почти прозрачная, видно карту и луч */
+#calp{transition:background .15s,box-shadow .15s}
+#calp.ghost{background:transparent;box-shadow:none}
+#calp.ghost>*{opacity:.12;transition:opacity .15s}
+#calp.ghost>.rng{opacity:1}
+#calp.ghost #cRange{filter:drop-shadow(0 0 2px #fff)}
 #calp .hint{font-size:12px;opacity:.7;margin-top:6px}
 #start{position:fixed;inset:0;z-index:1000;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
 #start h1{margin:0;font-size:32px}
@@ -92,7 +98,7 @@ body.full #cam{flex-basis:0}
         <button id="cM5">−5</button><button id="cM1">−1</button>
         <b id="cMan" style="min-width:48px;text-align:center">0°</b>
         <button id="cP1">+1</button><button id="cP5">+5</button></div>
-      <div class="row"><input type="range" id="cRange" min="-300" max="300" step="5"></div>
+      <div class="row rng"><input type="range" id="cRange" min="-300" max="300" step="5"></div>
       <div class="row">По ориентирам: <span id="cPts">нет</span></div>
       <div class="row">
         <button id="cAdd" class="p">＋ Ориентир</button>
@@ -331,6 +337,11 @@ $('cM1').onclick = () => setManual(cal.manual - 1);
 $('cP1').onclick = () => setManual(cal.manual + 1);
 $('cP5').onclick = () => setManual(cal.manual + 5);
 $('cRange').oninput = e => setManual(e.target.value / 10);
+// прозрачность панели только на время перетаскивания ползунка
+const ghost = on => $('calp').classList.toggle('ghost', on);
+['pointerdown', 'touchstart'].forEach(t => $('cRange').addEventListener(t, () => ghost(true), { passive: true }));
+['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'change', 'blur'].forEach(t => $('cRange').addEventListener(t, () => ghost(false)));
+window.addEventListener('pointerup', () => ghost(false));
 $('cAdd').onclick = () => {
   if (calMode) { calMode = false; calRecalc(); return; }
   if (!pos || heading == null) return say('Нужны GPS и компас, подождите пару секунд');
