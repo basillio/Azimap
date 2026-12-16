@@ -394,7 +394,13 @@ function startCompass() {
   });
   window.addEventListener('deviceorientation', e => {
     if (mode === 'ios') {
-      if (e.webkitCompassHeading != null) { onHeading(e.webkitCompassHeading); showAcc(e.webkitCompassAccuracy); }
+      if (e.webkitCompassHeading != null) {
+        // iPhone отдаёт азимут верхнего края телефона. Когда телефон держат вертикально
+        // (как для съёмки), это направление на 180° от задней камеры, поэтому разворачиваем.
+        const upright = e.beta != null && Math.abs(e.beta) > 45;
+        onHeading(e.webkitCompassHeading + (upright ? 180 : 0));
+        showAcc(e.webkitCompassAccuracy);
+      }
     } else if (!('ondeviceorientationabsolute' in window) && e.absolute && e.alpha != null) {
       onHeading(cameraHeading(e.alpha, e.beta, e.gamma));
     }
