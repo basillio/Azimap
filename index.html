@@ -17,6 +17,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1
 #cam video{width:100%;height:100%;object-fit:cover;display:block}
 #hdg{position:absolute;top:calc(env(safe-area-inset-top) + 8px);left:0;right:0;text-align:center;font-size:34px;font-weight:700;text-shadow:0 1px 4px #000}
 #hdg small{font-size:15px;opacity:.85;margin-left:6px}
+#acc{position:absolute;top:calc(env(safe-area-inset-top) + 52px);left:0;right:0;text-align:center;font-size:13px;text-shadow:0 1px 3px #000}
+#acc.bad{color:#ff6b60;font-weight:700}
 #tape{position:absolute;bottom:10px;left:0;right:0;height:40px;overflow:hidden;background:rgba(0,0,0,.45)}
 #tapeIn{position:absolute;top:0;height:100%;white-space:nowrap}
 #tapeIn span{position:absolute;top:4px;width:40px;margin-left:-20px;text-align:center;font-size:13px}
@@ -35,6 +37,11 @@ button.on{background:#0a84ff;color:#fff}
 #edit input[type=range]{flex:1}
 #edit input[type=number]{width:80px;font-size:16px;padding:6px}
 #edit button{min-height:38px;padding:0 10px}
+#calp{position:absolute;z-index:550;left:8px;right:8px;top:8px;background:#fff;color:#111;border-radius:12px;padding:10px 12px;display:none;box-shadow:0 1px 4px rgba(0,0,0,.35)}
+#calp .row{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
+#calp button{min-height:38px;padding:0 10px}
+#calp input[type=range]{flex:1}
+#calp .hint{font-size:12px;opacity:.7;margin-top:6px}
 #start{position:fixed;inset:0;z-index:1000;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center}
 #start h1{margin:0;font-size:32px}
 #start p{max-width:340px;opacity:.8;margin:0}
@@ -56,6 +63,7 @@ body.full #cam{flex-basis:0}
     <video id="vid" autoplay playsinline muted></video>
     <div id="cross"></div>
     <div id="hdg">—°<small></small></div>
+    <div id="acc"></div>
     <div id="tape"><div id="tapeIn"></div></div>
   </div>
   <div id="mapBox">
@@ -68,11 +76,26 @@ body.full #cam{flex-basis:0}
         <button id="eDel" style="margin-left:auto;color:#c00">Удалить</button><button id="eClose">✕</button>
       </div>
     </div>
+    <div id="calp">
+      <div><b>Калибровка</b> · итог <b id="cTot">0°</b> <button id="cClose" style="float:right">✕</button></div>
+      <div class="row">Вручную
+        <button id="cM5">−5</button><button id="cM1">−1</button>
+        <b id="cMan" style="min-width:48px;text-align:center">0°</b>
+        <button id="cP1">+1</button><button id="cP5">+5</button></div>
+      <div class="row"><input type="range" id="cRange" min="-300" max="300" step="5"></div>
+      <div class="row">По ориентирам: <span id="cPts">нет</span></div>
+      <div class="row">
+        <button id="cAdd" class="p">＋ Ориентир</button>
+        <button id="cUndo">↶ Последний</button>
+        <button id="cReset" style="margin-left:auto;color:#c00">Сбросить всё</button></div>
+      <div class="hint" id="cHint">Ориентир: наведите камеру точно на объект, нажмите «＋ Ориентир» и тапните этот объект на карте. Чем больше ориентиров в разных сторонах, тем точнее.</div>
+    </div>
     <div id="bar">
       <button class="p" id="fix">📍 Зафиксировать луч</button>
       <button id="follow" class="on">Слежу</button>
       <button id="full">⤢ Карта</button>
-      <button id="flip">↻ 180°</button>
+      <button id="mode">📱 iOS</button>
+      <button id="cal">🎯 Калибровка</button>
     </div>
   </div>
 </div>
@@ -90,7 +113,14 @@ let sel = null;          // выбранный луч
 const LIVE_LEN = 3000;   // длина «живого» луча, м
 // сглаживание компаса и ручной разворот на 180°
 let sx = 0, sy = 0;
-let flip = false; try { flip = localStorage.getItem('az_flip') === '1'; } catch (e) {}
+// режим компаса: iOS (готовый азимут webkitCompassHeading) или Android (расчёт по alpha/beta/gamma)
+const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let mode = isIOS ? 'ios' : 'android';
+try { mode = localStorage.getItem('az_mode') || mode; localStorage.removeItem('az_flip'); } catch (e) {}
+// калибровка: ручная поправка + среднее по ориентирам; calib — итоговая поправка, °
+let cal = { manual: 0, pts: [] };
+try { cal = Object.assign(cal, JSON.parse(localStorage.getItem('az_cal')) || {}); localStorage.removeItem('az_calib'); } catch (e) {}
+let calib = 0, calMode = false;
 let decl = 0;            // магнитное склонение в текущей точке, ° (+ = восток)
 
 // ======= Магнитный → истинный север =======
@@ -232,19 +262,91 @@ $('fix').onclick = () => {
   say('Луч зафиксирован: ' + Math.round(heading) + '°. Тяните жёлтую точку, чтобы продолжить');
 };
 $('follow').onclick = () => setFollow(!follow);
-// ручной разворот на 180°, если на конкретном телефоне луч всё равно смотрит назад
-$('flip').onclick = () => {
-  flip = !flip; sx = -sx; sy = -sy;
-  try { localStorage.setItem('az_flip', flip ? '1' : '0'); } catch (e) {}
-  $('flip').classList.toggle('on', flip);
-  say(flip ? 'Направление развёрнуто на 180°' : 'Обычное направление');
+// переключатель iOS / Android
+function modeText() { $('mode').textContent = mode === 'ios' ? '📱 iOS' : '🤖 Android'; }
+$('mode').onclick = () => {
+  mode = mode === 'ios' ? 'android' : 'ios'; sx = sy = 0; heading = null;
+  try { localStorage.setItem('az_mode', mode); } catch (e) {}
+  modeText(); say('Режим компаса: ' + (mode === 'ios' ? 'iOS' : 'Android'));
 };
-$('flip').classList.toggle('on', flip);
+modeText();
 $('full').onclick = () => {
   document.body.classList.toggle('full');
   $('full').textContent = document.body.classList.contains('full') ? '📷 Камера' : '⤢ Карта';
   setTimeout(() => map.invalidateSize(), 300);
 };
+
+// ======= Калибровка =======
+// Итоговая поправка = ручная + среднее по ориентирам (среднее по кругу, чтобы не ломаться на 0/360).
+const wrap = a => ((a + 540) % 360) - 180;
+const sgn = a => (a > 0 ? '+' : a < 0 ? '−' : '') + Math.abs(a).toFixed(1) + '°';
+let calMarks = L.layerGroup().addTo(map);
+function calRecalc() {
+  let m = 0, spread = 0;
+  if (cal.pts.length) {
+    const x = cal.pts.reduce((s, p) => s + Math.cos(rad(p.off)), 0), y = cal.pts.reduce((s, p) => s + Math.sin(rad(p.off)), 0);
+    m = deg(Math.atan2(y, x));
+    spread = Math.max(...cal.pts.map(p => Math.abs(wrap(p.off - m))));
+  }
+  const old = calib;
+  calib = wrap(cal.manual + m);
+  // сразу сдвигаем текущий азимут, не дожидаясь сглаживания
+  if (heading != null) { heading = (heading + calib - old + 360) % 360; sx = Math.cos(rad(heading)); sy = Math.sin(rad(heading)); render(); }
+  try { localStorage.setItem('az_cal', JSON.stringify(cal)); } catch (e) {}
+  $('cTot').textContent = sgn(calib);
+  $('cMan').textContent = sgn(cal.manual);
+  $('cRange').value = Math.round(cal.manual * 10);
+  $('cPts').textContent = cal.pts.length ? cal.pts.length + ' шт., среднее ' + sgn(m) + (cal.pts.length > 1 ? ', разброс ±' + spread.toFixed(0) + '°' : '') : 'нет';
+  $('cal').textContent = calib ? '🎯 ' + sgn(calib) : '🎯 Калибровка';
+  $('cal').classList.toggle('on', $('calp').style.display === 'block');
+  $('cAdd').textContent = calMode ? '✕ Отмена' : '＋ Ориентир';
+  calMarks.clearLayers();
+  cal.pts.forEach((p, k) => {
+    if (!p.tgt) return;
+    L.polyline([p.at, p.tgt], { color: '#0a84ff', weight: 2, dashArray: '2 6' }).addTo(calMarks);
+    L.marker(p.tgt, { icon: L.divIcon({ className: '', html: '<div style="font-size:20px;line-height:20px">🎯</div>', iconSize: [20, 20], iconAnchor: [10, 10] }) }).addTo(calMarks);
+  });
+}
+function setManual(v) { cal.manual = Math.max(-30, Math.min(30, Math.round(v * 10) / 10)); calRecalc(); }
+$('cal').onclick = () => {
+  const open = $('calp').style.display !== 'block';
+  $('calp').style.display = open ? 'block' : 'none';
+  if (open) $('edit').style.display = 'none'; else calMode = false;
+  calRecalc();
+};
+$('cClose').onclick = () => { $('calp').style.display = 'none'; calMode = false; calRecalc(); };
+$('cM5').onclick = () => setManual(cal.manual - 5);
+$('cM1').onclick = () => setManual(cal.manual - 1);
+$('cP1').onclick = () => setManual(cal.manual + 1);
+$('cP5').onclick = () => setManual(cal.manual + 5);
+$('cRange').oninput = e => setManual(e.target.value / 10);
+$('cAdd').onclick = () => {
+  if (calMode) { calMode = false; calRecalc(); return; }
+  if (!pos || heading == null) return say('Нужны GPS и компас, подождите пару секунд');
+  calMode = true; calRecalc();
+  say('Держите камеру на ориентире и тапните его на карте', 6000);
+};
+$('cUndo').onclick = () => { cal.pts.pop(); calRecalc(); };
+$('cReset').onclick = () => { cal = { manual: 0, pts: [] }; calMode = false; calRecalc(); say('Калибровка сброшена'); };
+map.on('click', e => {
+  if (!calMode) return;
+  calMode = false;
+  const tgt = [e.latlng.lat, e.latlng.lng];
+  if (dist(pos, tgt) < 20) { calRecalc(); return say('Слишком близко к вам. Выберите ориентир подальше'); }
+  const want = bearing(pos, tgt);
+  const rawNow = heading - calib;          // что показывает компас без калибровки
+  cal.pts.push({ off: wrap(want - rawNow), at: pos.slice(), tgt });
+  calRecalc();
+  say('Ориентир добавлен: ' + Math.round(want) + '°, отклонение ' + sgn(wrap(want - rawNow)), 4000);
+});
+calRecalc();
+// точность компаса (только iOS отдаёт её)
+function showAcc(a) {
+  if (a == null) return;
+  const bad = a < 0 || a > 15;
+  $('acc').textContent = a < 0 ? 'компас не откалиброван: помашите телефоном восьмёркой' : 'точность ±' + Math.round(a) + '°' + (bad ? ', рядом металл? отойдите от окна/батареи' : '');
+  $('acc').classList.toggle('bad', bad);
+}
 
 // ======= Шкала компаса над камерой =======
 const PX = 6; // пикселей на градус
@@ -279,24 +381,24 @@ function cameraHeading(alpha, beta, gamma) {
   return (deg(Math.atan2(east, north)) + 360) % 360;
 }
 function onHeading(raw) {
-  raw += decl;           // компас даёт магнитный азимут, карта — истинный
-  if (flip) raw += 180;
+  raw += decl + calib;   // магнитный → истинный, плюс поправка по ориентиру
   const a = rad((raw + 360) % 360);
   const k = 0.2;
   sx = sx * (1 - k) + Math.cos(a) * k; sy = sy * (1 - k) + Math.sin(a) * k;
   heading = (deg(Math.atan2(sy, sx)) + 360) % 360;
 }
 function startCompass() {
-  if ('ondeviceorientationabsolute' in window) {
-    // Android/Chrome: alpha относительно севера, против часовой
-    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null) onHeading(cameraHeading(e.alpha, e.beta, e.gamma)); });
-  } else {
-    // iOS: готовый компасный азимут
-    window.addEventListener('deviceorientation', e => {
-      if (e.webkitCompassHeading != null) onHeading(e.webkitCompassHeading);
-      else if (e.absolute && e.alpha != null) onHeading(cameraHeading(e.alpha, e.beta, e.gamma));
-    });
-  }
+  // слушаем оба события, а использовать или нет решает выбранный режим
+  window.addEventListener('deviceorientationabsolute', e => {
+    if (mode === 'android' && e.alpha != null) onHeading(cameraHeading(e.alpha, e.beta, e.gamma));
+  });
+  window.addEventListener('deviceorientation', e => {
+    if (mode === 'ios') {
+      if (e.webkitCompassHeading != null) { onHeading(e.webkitCompassHeading); showAcc(e.webkitCompassAccuracy); }
+    } else if (!('ondeviceorientationabsolute' in window) && e.absolute && e.alpha != null) {
+      onHeading(cameraHeading(e.alpha, e.beta, e.gamma));
+    }
+  });
 }
 
 // ======= Старт: просим все разрешения по нажатию =======
