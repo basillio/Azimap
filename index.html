@@ -24,6 +24,15 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1
 #tapeIn span{position:absolute;top:4px;width:40px;margin-left:-20px;text-align:center;font-size:13px}
 #tapeIn span.c{font-weight:700;color:var(--ray)}
 #tape::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:2px;background:var(--acc)}
+#lvl{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+#hz{position:absolute;left:-25%;width:150%;top:50%;height:0;border-top:2px solid rgba(255,255,255,.85);transform-origin:50% 0;display:flex;justify-content:center}
+#hz::before,#hz::after{content:"";width:28%;border-top:2px solid transparent}
+#hz.ok{border-top-color:#ffd60a}
+#ctr{position:absolute;left:50%;top:50%;width:46px;height:2px;margin:-1px 0 0 -23px;background:rgba(255,255,255,.5)}
+#ctr::after{content:"";position:absolute;left:50%;top:-22px;width:2px;height:46px;margin-left:-1px;background:rgba(255,255,255,.5)}
+#lvlTxt{position:absolute;left:8px;bottom:58px;font-size:13px;background:rgba(0,0,0,.45);padding:3px 8px;border-radius:8px}
+#lvlTxt.ok{color:#ffd60a;font-weight:700}
+.tag{background:#111;color:#fff;border-radius:8px;padding:3px 7px;font-size:12px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.4)}
 #cross{position:absolute;left:50%;top:0;bottom:56px;width:1px;background:rgba(255,59,48,.6)}
 /* --- низ: карта --- */
 #mapBox{position:relative;flex:1 1 auto}
@@ -61,6 +70,7 @@ body.full #cam{flex-basis:0}
 <div id="app">
   <div id="cam">
     <video id="vid" autoplay playsinline muted></video>
+    <div id="lvl"><div id="hz"></div><div id="ctr"></div><div id="lvlTxt"></div></div>
     <div id="cross"></div>
     <div id="hdg">—°<small></small></div>
     <div id="acc"></div>
@@ -121,6 +131,7 @@ try { mode = localStorage.getItem('az_mode') || mode; localStorage.removeItem('a
 let cal = { manual: 0, pts: [] };
 try { cal = Object.assign(cal, JSON.parse(localStorage.getItem('az_cal')) || {}); localStorage.removeItem('az_calib'); } catch (e) {}
 let calib = 0, calMode = false;
+let accNow = 5;          // ожидаемая ошибка компаса, ° (iPhone сообщает сам, иначе берём 5°)
 let decl = 0;            // магнитное склонение в текущей точке, ° (+ = восток)
 
 // ======= Магнитный → истинный север =======
@@ -200,7 +211,7 @@ function setFollow(v) { follow = v; $('follow').classList.toggle('on', v); if (v
 const COLORS = ['#ffcc00', '#34c759', '#ff2d92', '#5ac8fa', '#af52de', '#ff9500'];
 function addRay(r) {
   r.color = r.color || COLORS[rays.length % COLORS.length];
-  r.line = L.polyline([], { color: r.color, weight: 4 }).addTo(map);
+  r.line = L.polyline([], { color: r.color, weight: 4, bubblingMouseEvents: false }).addTo(map);
   r.end = L.marker(r.start, { draggable: true, icon: L.divIcon({ className: '', html: `<div class="end" style="background:${r.color}"></div>`, iconSize: [22, 22], iconAnchor: [11, 11] }) }).addTo(map);
   r.origin = L.circleMarker(r.start, { radius: 5, color: r.color, fillOpacity: 1 }).addTo(map);
   // тянем конец — луч удлиняется строго по своему азимуту
@@ -250,14 +261,14 @@ $('eDel').onclick = () => {
   rays = rays.filter(r => r !== sel); sel = null; $('edit').style.display = 'none'; save();
 };
 
-function save() { try { localStorage.setItem('az_rays', JSON.stringify(rays.map(({ start, brg, len, color }) => ({ start, brg, len, color })))); } catch (e) {} }
-function load() { try { (JSON.parse(localStorage.getItem('az_rays')) || []).forEach(addRay); } catch (e) {} }
+function save() { updateX(); try { localStorage.setItem('az_rays', JSON.stringify(rays.map(({ start, brg, len, color, acc }) => ({ start, brg, len, color, acc })))); } catch (e) {} }
+function load() { try { (JSON.parse(localStorage.getItem('az_rays')) || []).forEach(addRay); } catch (e) {} updateX(); }
 
 // ======= Кнопки =======
 $('fix').onclick = () => {
   if (!pos) return say('Ещё нет GPS — подождите пару секунд');
   if (heading == null) return say('Ещё нет данных компаса');
-  const r = { start: pos.slice(), brg: heading, len: 5000 };
+  const r = { start: pos.slice(), brg: heading, len: 5000, acc: accNow };
   addRay(r); select(r); save();
   say('Луч зафиксирован: ' + Math.round(heading) + '°. Тяните жёлтую точку, чтобы продолжить');
 };
@@ -328,9 +339,10 @@ $('cAdd').onclick = () => {
 };
 $('cUndo').onclick = () => { cal.pts.pop(); calRecalc(); };
 $('cReset').onclick = () => { cal = { manual: 0, pts: [] }; calMode = false; calRecalc(); say('Калибровка сброшена'); };
+let calTs = 0;
 map.on('click', e => {
   if (!calMode) return;
-  calMode = false;
+  calMode = false; calTs = Date.now();
   const tgt = [e.latlng.lat, e.latlng.lng];
   if (dist(pos, tgt) < 20) { calRecalc(); return say('Слишком близко к вам. Выберите ориентир подальше'); }
   const want = bearing(pos, tgt);
@@ -343,9 +355,98 @@ calRecalc();
 // точность компаса (только iOS отдаёт её)
 function showAcc(a) {
   if (a == null) return;
+  if (a >= 0) accNow = a;
   const bad = a < 0 || a > 15;
   $('acc').textContent = a < 0 ? 'компас не откалиброван: помашите телефоном восьмёркой' : 'точность ±' + Math.round(a) + '°' + (bad ? ', рядом металл? отойдите от окна/батареи' : '');
   $('acc').classList.toggle('bad', bad);
+}
+
+// ======= Дальномер по карте =======
+// Тап по карте — расстояние от вас до точки. Рядом с лучом точка «прилипает» к лучу.
+const mpp = lat => 40075016.7 * Math.cos(rad(lat)) / Math.pow(2, map.getZoom() + 8); // метров на пиксель
+let meas = L.layerGroup().addTo(map);
+map.on('click', e => {
+  if (calMode || Date.now() - calTs < 400) return;   // этот тап ушёл на калибровку
+  meas.clearLayers();
+  if (!pos) return say('Ещё нет GPS');
+  let p = [e.latlng.lat, e.latlng.lng], onRay = null;
+  for (const r of rays) {                      // прилипание к ближайшему лучу (до 30 px)
+    const d = dist(r.start, p), dA = rad(bearing(r.start, p) - r.brg);
+    const along = d * Math.cos(dA), cross = Math.abs(d * Math.sin(dA));
+    if (along > 0 && cross / mpp(p[0]) < 30 && (!onRay || cross < onRay.cross)) onRay = { r, along, cross };
+  }
+  if (onRay) p = dest(onRay.r.start, onRay.r.brg, onRay.along);
+  const d = dist(pos, p);
+  let html = '📏 ' + fmtLen(d) + ' · ' + Math.round(bearing(pos, p)) + '°';
+  if (onRay && dist(onRay.r.start, pos) > 20) html += '<br>от начала луча ' + fmtLen(onRay.along);
+  L.polyline([pos, p], { color: '#111', weight: 2, dashArray: '4 6', interactive: false }).addTo(meas);
+  L.marker(p, { icon: L.divIcon({ className: '', html: '<div class="tag">' + html + '</div>', iconSize: null, iconAnchor: [-6, 12] }) })
+    .on('click', () => meas.clearLayers()).addTo(meas);
+  L.circleMarker(p, { radius: 5, color: '#111', fillColor: '#fff', fillOpacity: 1, weight: 2 }).on('click', () => meas.clearLayers()).addTo(meas);
+});
+
+// ======= Триангуляция: пересечение лучей =======
+// Засекаете объект с двух точек — он там, где лучи пересекаются.
+// Погрешность: каждый луч «гуляет» вбок на r·σ, где σ — ошибка компаса;
+// при угле пересечения γ это растягивается в 1/sin γ раз.
+let xLayer = L.layerGroup().addTo(map);
+function intersect(a, b) {
+  // локальная плоская система вокруг начала луча a (точно до десятков км)
+  const k = 111320, c = Math.cos(rad(a.start[0]));
+  const bx = (b.start[1] - a.start[1]) * k * c, by = (b.start[0] - a.start[0]) * k;
+  const ux = Math.sin(rad(a.brg)), uy = Math.cos(rad(a.brg)), vx = Math.sin(rad(b.brg)), vy = Math.cos(rad(b.brg));
+  const den = ux * vy - uy * vx;
+  if (Math.abs(den) < 1e-6) return null;               // параллельны
+  const t = (bx * vy - by * vx) / den, u = (bx * uy - by * ux) / den;
+  if (t <= 0 || u <= 0 || t > 500000) return null;     // пересекаются «за спиной»
+  const gamma = Math.asin(Math.min(1, Math.abs(den)));  // угол между лучами
+  const s1 = rad(a.acc || 5), s2 = rad(b.acc || 5);
+  const err = Math.hypot(t * s1, u * s2) / Math.sin(gamma);
+  return { p: dest(a.start, a.brg, t), t, u, gamma: deg(gamma), err, base: dist(a.start, b.start) };
+}
+function updateX() {
+  if (!xLayer) return;
+  xLayer.clearLayers();
+  for (let i = 0; i < rays.length; i++) for (let j = i + 1; j < rays.length; j++) {
+    const a = rays[i], b = rays[j];
+    if (dist(a.start, b.start) < 5) continue;          // из одной точки — не триангуляция
+    const x = intersect(a, b);
+    if (!x) continue;
+    // дотягиваем лучи до пересечения, чтобы было видно
+    if (a.len < x.t * 1.1) { a.len = x.t * 1.1; drawRay(a); }
+    if (b.len < x.u * 1.1) { b.len = x.u * 1.1; drawRay(b); }
+    const weak = x.gamma < 15;
+    L.circle(x.p, { radius: x.err, color: weak ? '#ff3b30' : '#0a84ff', weight: 1, fillOpacity: .12, interactive: false }).addTo(xLayer);
+    const html = '✕ Лучи ' + (i + 1) + '+' + (j + 1) + ': ' + fmtLen(pos ? dist(pos, x.p) : x.t) + (pos ? ' от вас' : '') +
+      '<br>±' + fmtLen(x.err) + ' · угол ' + Math.round(x.gamma) + '° · база ' + fmtLen(x.base) +
+      (weak ? '<br>⚠ угол мал: отойдите дальше вбок' : '');
+    L.marker(x.p, { icon: L.divIcon({ className: '', html: '<div class="tag">' + html + '</div>', iconSize: null, iconAnchor: [-8, 14] }) }).addTo(xLayer);
+    L.circleMarker(x.p, { radius: 6, color: '#fff', fillColor: '#0a84ff', fillOpacity: 1, weight: 2 }).addTo(xLayer);
+  }
+}
+
+// ======= 3D-нивелир =======
+// Вектор «вверх» в осях телефона: (−cosβ·sinγ, sinβ, cosβ·cosγ).
+// Крен — поворот вокруг оси камеры, наклон — угол камеры над горизонтом.
+let lv = null;
+window.addEventListener('deviceorientation', e => {
+  if (e.beta == null || e.gamma == null) return;
+  const b = rad(e.beta), g = rad(e.gamma);
+  const ux = -Math.cos(b) * Math.sin(g), uy = Math.sin(b), uz = Math.cos(b) * Math.cos(g);
+  const roll = deg(Math.atan2(-ux, uy));               // + = телефон повёрнут по часовой
+  const pitch = deg(Math.asin(Math.max(-1, Math.min(1, -uz)))); // + = камера смотрит вверх
+  lv = lv ? { roll: lv.roll + wrap(roll - lv.roll) * .3, pitch: lv.pitch + (pitch - lv.pitch) * .3 } : { roll, pitch };
+});
+function renderLevel() {
+  if (!lv) return;
+  const flat = Math.abs(lv.pitch) > 60;                // телефон лежит — линия горизонта не нужна
+  const okR = Math.abs(lv.roll) < 1, okP = Math.abs(lv.pitch) < 1;
+  const h = $('cam').clientHeight, pxPerDeg = h / 60;  // примерно 60° обзора камеры по вертикали
+  $('hz').style.display = flat ? 'none' : '';
+  $('hz').style.transform = 'translateY(' + (lv.pitch * pxPerDeg).toFixed(1) + 'px) rotate(' + (-lv.roll).toFixed(2) + 'deg)';
+  $('hz').classList.toggle('ok', okR);
+  $('lvlTxt').textContent = '↔ ' + (lv.roll > 0 ? '+' : '') + lv.roll.toFixed(1) + '°   ↕ ' + (lv.pitch > 0 ? '+' : '') + lv.pitch.toFixed(1) + '°';
+  $('lvlTxt').classList.toggle('ok', okR && okP);
 }
 
 // ======= Шкала компаса над камерой =======
@@ -435,7 +536,7 @@ $('go').onclick = async () => {
 
   $('start').style.display = 'none';
   map.invalidateSize();
-  (function loop() { render(); requestAnimationFrame(loop); })();
+  (function loop() { render(); renderLevel(); requestAnimationFrame(loop); })();
 };
 
 load();
