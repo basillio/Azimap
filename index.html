@@ -88,6 +88,9 @@ let follow = true;       // карта следует за нами?
 let rays = [];           // зафиксированные лучи
 let sel = null;          // выбранный луч
 const LIVE_LEN = 3000;   // длина «живого» луча, м
+// сглаживание компаса и ручной разворот на 180°
+let sx = 0, sy = 0;
+let flip = false; try { flip = localStorage.getItem('az_flip') === '1'; } catch (e) {}
 
 const $ = id => document.getElementById(id);
 const say = (t, ms = 3000) => { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(say.t); say.t = setTimeout(() => m.style.display = 'none', ms); };
@@ -221,8 +224,6 @@ function render() {
 
 // ======= Компас (iOS + Android) =======
 // сглаживание через средний вектор, чтобы стрелку не трясло и не прыгало через 0/360
-let sx = 0, sy = 0;
-let flip = false; try { flip = localStorage.getItem('az_flip') === '1'; } catch (e) {}
 // Направление ЗАДНЕЙ КАМЕРЫ по трём углам (alpha, beta, gamma).
 // Задняя камера смотрит вдоль оси -Z телефона; переводим её в координаты
 // «восток/север» и берём угол от севера по часовой.
