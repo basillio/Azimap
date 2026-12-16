@@ -72,6 +72,7 @@ body.full #cam{flex-basis:0}
       <button class="p" id="fix">📍 Зафиксировать луч</button>
       <button id="follow" class="on">Слежу</button>
       <button id="full">⤢ Карта</button>
+      <button id="flip">↻ 180°</button>
     </div>
   </div>
 </div>
@@ -183,6 +184,14 @@ $('fix').onclick = () => {
   say('Луч зафиксирован: ' + Math.round(heading) + '°. Тяните жёлтую точку, чтобы продолжить');
 };
 $('follow').onclick = () => setFollow(!follow);
+// ручной разворот на 180°, если на конкретном телефоне луч всё равно смотрит назад
+$('flip').onclick = () => {
+  flip = !flip; sx = -sx; sy = -sy;
+  try { localStorage.setItem('az_flip', flip ? '1' : '0'); } catch (e) {}
+  $('flip').classList.toggle('on', flip);
+  say(flip ? 'Направление развёрнуто на 180°' : 'Обычное направление');
+};
+$('flip').classList.toggle('on', flip);
 $('full').onclick = () => {
   document.body.classList.toggle('full');
   $('full').textContent = document.body.classList.contains('full') ? '📷 Камера' : '⤢ Карта';
@@ -213,10 +222,19 @@ function render() {
 // ======= Компас (iOS + Android) =======
 // сглаживание через средний вектор, чтобы стрелку не трясло и не прыгало через 0/360
 let sx = 0, sy = 0;
+let flip = false; try { flip = localStorage.getItem('az_flip') === '1'; } catch (e) {}
+// Направление ЗАДНЕЙ КАМЕРЫ по трём углам (alpha, beta, gamma).
+// Задняя камера смотрит вдоль оси -Z телефона; переводим её в координаты
+// «восток/север» и берём угол от севера по часовой.
+function cameraHeading(alpha, beta, gamma) {
+  const a = rad(alpha), b = rad(beta), g = rad(gamma);
+  const east  = -Math.cos(a) * Math.sin(g) - Math.sin(a) * Math.sin(b) * Math.cos(g);
+  const north = -Math.sin(a) * Math.sin(g) + Math.cos(a) * Math.sin(b) * Math.cos(g);
+  return (deg(Math.atan2(east, north)) + 360) % 360;
+}
 function onHeading(raw) {
-  // поправка на поворот экрана (если телефон в горизонтальной ориентации)
-  const so = (screen.orientation && screen.orientation.angle) || window.orientation || 0;
-  const a = rad((raw + so + 360) % 360);
+  if (flip) raw += 180;
+  const a = rad((raw + 360) % 360);
   const k = 0.2;
   sx = sx * (1 - k) + Math.cos(a) * k; sy = sy * (1 - k) + Math.sin(a) * k;
   heading = (deg(Math.atan2(sy, sx)) + 360) % 360;
@@ -224,12 +242,12 @@ function onHeading(raw) {
 function startCompass() {
   if ('ondeviceorientationabsolute' in window) {
     // Android/Chrome: alpha относительно севера, против часовой
-    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null) onHeading(360 - e.alpha); });
+    window.addEventListener('deviceorientationabsolute', e => { if (e.alpha != null) onHeading(cameraHeading(e.alpha, e.beta, e.gamma)); });
   } else {
     // iOS: готовый компасный азимут
     window.addEventListener('deviceorientation', e => {
       if (e.webkitCompassHeading != null) onHeading(e.webkitCompassHeading);
-      else if (e.absolute && e.alpha != null) onHeading(360 - e.alpha);
+      else if (e.absolute && e.alpha != null) onHeading(cameraHeading(e.alpha, e.beta, e.gamma));
     });
   }
 }
